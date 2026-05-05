@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { createDataStream } from '@/lib/dataSource.js'
+import { analyzeWaterQuality } from '@/lib/aiAnalysisService.js'
 import { Button } from '@/components/ui/button.jsx'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card.jsx'
 import { Badge } from '@/components/ui/badge.jsx'
@@ -28,7 +29,13 @@ import {
   TrendingUp,
   TrendingDown,
   Eye,
-  Power
+  Power,
+  Loader2,
+  Sparkles,
+  RefreshCw,
+  ShieldCheck,
+  ShieldAlert,
+  Info
 } from 'lucide-react'
 import './App.css'
 
@@ -42,9 +49,12 @@ function App() {
     status: 'loading'
   })
 
-  const [pumpStatus, setPumpStatus] = useState(true)
   const [alerts, setAlerts] = useState([])
-  const [aiPrediction, setAiPrediction] = useState(null)
+  const [thresholdAlert, setThresholdAlert] = useState(null)
+  const [aiAnalysis, setAiAnalysis] = useState(null)
+  const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [analysisError, setAnalysisError] = useState(null)
+  const [analysisHistory, setAnalysisHistory] = useState([])
   const [history, setHistory] = useState([])
   const [timeRange, setTimeRange] = useState('1m') // 1m | 6m | ytd | 1y | all
 
@@ -60,7 +70,9 @@ function App() {
   // Real-time data updates (mock or API-driven via dataSource)
   useEffect(() => {
     const endpoint = import.meta.env.VITE_DATA_ENDPOINT || '/api/latest'
+    const mode = import.meta.env.VITE_DATA_MODE || 'api'
     const stop = createDataStream({
+      mode,
       endpoint,
       intervalMs: 3000,
       onData: (reading) => {
@@ -99,7 +111,7 @@ function App() {
 
       if (![ph, turbidity, tds].every(Number.isFinite)) {
         setWaterQuality(prev => (prev.status === 'loading' ? prev : { ...prev, status: 'loading' }))
-        setAiPrediction(null)
+        setThresholdAlert(null)
         return
       }
 
@@ -108,7 +120,6 @@ function App() {
       let confidence = 0
 
       if (ph < 6.5 || ph > 8.5 || turbidity > 5 || tds > 500) {
-        setPumpStatus(false)
 
         if (ph < 6.5) {
           source = 'Acidic Contamination (e.g., Industrial Discharge, Acid Rain)'
@@ -150,35 +161,93 @@ function App() {
 
         setWaterQuality(prev => ({ ...prev, status: 'contaminated' }))
 
-        setAiPrediction({ source, suggestions, confidence })
+        setThresholdAlert({ source, suggestions, confidence })
 
         const newAlert = {
           id: Date.now(),
           type: 'danger',
           title: 'Water Contamination Detected',
-          message: `Pump automatically shut off. Predicted source: ${source}`,
-          timestamp: new Date().toLocaleTimeString()
-        }
-        setAlerts(prev => [newAlert, ...prev.slice(0, 4)])
-      } else {
-        setWaterQuality(prev => ({ ...prev, status: 'safe' }))
-        if (!pumpStatus) {
-          setPumpStatus(true)
-          const newAlert = {
-            id: Date.now(),
-            type: 'success',
-            title: 'Water Quality Restored',
-            message: 'Pump reactivated. Water is safe for consumption.',
+            message: `Predicted source: ${source}`,
             timestamp: new Date().toLocaleTimeString()
           }
           setAlerts(prev => [newAlert, ...prev.slice(0, 4)])
+        } else {
+          setWaterQuality(prev => {
+            if (prev.status === 'contaminated') {
+              const newAlert = {
+                id: Date.now(),
+                type: 'success',
+                title: 'Water Quality Restored',
+                message: 'Water is safe for consumption.',
+                timestamp: new Date().toLocaleTimeString()
+              }
+              setAlerts(alertsList => [newAlert, ...alertsList.slice(0, 4)])
+            }
+            return { ...prev, status: 'safe' }
+          })
+          setThresholdAlert(null)
         }
-        setAiPrediction(null)
       }
-    }
 
-    checkQuality()
-  }, [waterQuality.ph, waterQuality.turbidity, waterQuality.tds, pumpStatus])
+      checkQuality()
+    }, [waterQuality.ph, waterQuality.turbidity, waterQuality.tds])
+
+  // --- Real AI Analysis via Gemini ---
+  const handleGetAIAnalysis = useCallback(async () => {
+    if (isAnalyzing) return
+    setIsAnalyzing(true)
+    setAnalysisError(null)
+    try {
+      const historyWindow = history.slice(-30) // last 30 readings for trend context
+      const result = await analyzeWaterQuality({
+        latestReading: {
+          ph: waterQuality.ph,
+          turbidity: waterQuality.turbidity,
+          tds: waterQuality.tds,
+          temperature: waterQuality.temperature,
+          conductivity: waterQuality.conductivity,
+        },
+        historyWindow,
+        thresholdAlert,
+      })
+      setAiAnalysis(result)
+      setAnalysisHistory(prev => [result, ...prev].slice(0, 10)) // keep last 10
+    } catch (err) {
+      console.error('AI Analysis failed:', err)
+      setAnalysisError(err.message)
+    } finally {
+      setIsAnalyzing(false)
+    }
+  }, [waterQuality, history, thresholdAlert, isAnalyzing])
+
+  // Helper: risk level color
+  const getRiskColor = (risk) => {
+    switch (risk) {
+      case 'critical': return 'text-red-700 bg-red-50 border-red-200'
+      case 'high': return 'text-orange-700 bg-orange-50 border-orange-200'
+      case 'medium': return 'text-yellow-700 bg-yellow-50 border-yellow-200'
+      case 'low': return 'text-blue-700 bg-blue-50 border-blue-200'
+      case 'safe': return 'text-green-700 bg-green-50 border-green-200'
+      default: return 'text-gray-700 bg-gray-50 border-gray-200'
+    }
+  }
+
+  const getRiskBadgeVariant = (risk) => {
+    switch (risk) {
+      case 'critical': case 'high': return 'destructive'
+      case 'medium': return 'outline'
+      default: return 'default'
+    }
+  }
+
+  const getParamStatusIcon = (status) => {
+    switch (status) {
+      case 'critical': return <XCircle className="h-4 w-4 text-red-600" />
+      case 'warning': return <AlertTriangle className="h-4 w-4 text-yellow-600" />
+      case 'normal': return <CheckCircle className="h-4 w-4 text-green-600" />
+      default: return <Info className="h-4 w-4 text-gray-400" />
+    }
+  }
 
   // Filter history based on selected range (approximate by last N points)
   const filteredHistory = useMemo(() => {
@@ -187,8 +256,6 @@ function App() {
       '1m': 1 * 60 * 1000,
       '6m': 6 * 60 * 1000,
       '15m': 15 * 60 * 1000,
-      'ytd': Number.POSITIVE_INFINITY, // using all for demo data
-      '1y': Number.POSITIVE_INFINITY,  // using all for demo data
       'all': Number.POSITIVE_INFINITY,
     }
     const win = windowsMs[timeRange] ?? windowsMs['1m']
@@ -281,12 +348,6 @@ function App() {
                 </div>
                 <div className="flex items-center space-x-4">
                   <div className="flex items-center space-x-2">
-                    <Power className={`h-4 w-4 ${pumpStatus ? 'text-green-600' : 'text-red-600'}`} />
-                    <span className="text-sm font-medium">
-                      Pump: {pumpStatus ? 'ON' : 'OFF'}
-                    </span>
-                  </div>
-                  <div className="flex items-center space-x-2">
                     <Wifi className="h-4 w-4 text-green-600" />
                     <span className="text-sm font-medium">Connected</span>
                   </div>
@@ -300,17 +361,16 @@ function App() {
           <TabsList className="w-full overflow-x-auto no-scrollbar">
             <TabsTrigger value="classic">Classic View</TabsTrigger>
             <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
-            <TabsTrigger value="monitoring">Live Monitoring</TabsTrigger>
             <TabsTrigger value="ai-insights">AI Insights</TabsTrigger>
-            <TabsTrigger value="alerts">Alerts</TabsTrigger>
-            <TabsTrigger value="hardware">Hardware</TabsTrigger>
-          </TabsList>
+              
+              {/* <TabsTrigger value="monitoring">Live Monitoring</TabsTrigger> */}
+            </TabsList>
 
-          {/* Classic View Tab (screenshot-like) */}
-          <TabsContent value="classic" className="space-y-6">
-            {/* Row 1: four gauges side-by-side */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6">
-              {/* Gauges */}
+            {/* Classic View Tab (screenshot-like) */}
+            <TabsContent value="classic" className="space-y-6">
+              {/* Row 1: four gauges side-by-side */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                {/* Gauges */}
               <Card>
                 <CardHeader className="pb-0"><CardTitle>pH</CardTitle></CardHeader>
                 <CardContent className="pt-2">
@@ -333,12 +393,12 @@ function App() {
                   <Gauge
                     value={isReadingReady ? waterQuality.turbidity : undefined}
                     min={0}
-                    max={10}
+                    max={50}
                     unit="NTU"
                     label="Turbidity"
-                    ticks={[0, 5, 10]}
+                    ticks={[0, 10, 20, 30, 40, 50]}
                     arcPadding={18}
-                    segmentCount={3}
+                    segmentCount={5}
                     colors={{ from: '#a7f3d0', to: '#84cc16' }}
                   />
                 </CardContent>
@@ -378,78 +438,85 @@ function App() {
               </Card>
             </div>
 
-            {/* Row 2: Historical + Alerts Log */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Historical Data */}
-              <Card className="lg:col-span-2">
-                <CardHeader>
-                  <div className="flex items-center justify-between gap-3 flex-wrap">
-                    <CardTitle>Historical Data</CardTitle>
-                    <div className="flex items-center gap-2">
-                      <div className="hidden sm:block text-xs text-gray-500 mr-1">Range</div>
-                      <div className="bg-muted rounded-md p-1 flex items-center gap-1 overflow-x-auto no-scrollbar">
-                        {[
-                          { key: '1m', label: '1m' },
-                          { key: '6m', label: '6m' },
-                          { key: 'ytd', label: 'YTD' },
-                          { key: '1y', label: '1Y' },
-                          { key: 'all', label: 'All' },
-                        ].map(opt => (
-                          <Button
-                            key={opt.key}
-                            size="sm"
-                            variant={timeRange === opt.key ? 'default' : 'outline'}
-                            onClick={() => setTimeRange(opt.key)}
-                            className="px-2.5"
-                          >
-                            {opt.label}
-                          </Button>
-                        ))}
-                      </div>
+            {/* Row 2: Historical Data — 4 charts in a 2×2 grid */}
+            <Card>
+              <CardHeader>
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <CardTitle>Historical Data</CardTitle>
+                  <div className="flex items-center gap-2">
+                    <div className="hidden sm:block text-xs text-gray-500 mr-1">Range</div>
+                    <div className="bg-muted rounded-md p-1 flex items-center gap-1 overflow-x-auto no-scrollbar">
+                      {[
+                        { key: '1m', label: '1m' },
+                        { key: '6m', label: '6m' },
+                        { key: '15m', label: '15m' },
+                        { key: 'all', label: 'All' },
+                      ].map(opt => (
+                        <Button
+                          key={opt.key}
+                          size="sm"
+                          variant={timeRange === opt.key ? 'default' : 'outline'}
+                          onClick={() => setTimeRange(opt.key)}
+                          className="px-2.5"
+                        >
+                          {opt.label}
+                        </Button>
+                      ))}
                     </div>
                   </div>
-                </CardHeader>
-                <CardContent>
-                  {filteredHistory.length ? (
-                    <HistoricalChart data={filteredHistory} />
-                  ) : (
-                    <div className="text-sm text-center text-gray-500 py-10">Collecting data…</div>
-                  )}
-                </CardContent>
-              </Card>
+                </div>
+              </CardHeader>
+              <CardContent>
+                <HistoricalChart data={filteredHistory} />
+              </CardContent>
+            </Card>
 
-              {/* Alerts Log */}
-              <Card>
-                <CardHeader>
-                  <div className="flex items-center justify-between">
-                    <CardTitle>Alerts Log</CardTitle>
-                    <Badge variant={waterQuality.status === 'safe' ? 'default' : 'destructive'}>
-                      {waterQuality.status === 'safe' ? 'Device Online' : 'Attention'}
-                    </Badge>
-                  </div>
-                </CardHeader>
-                <CardContent>
-                  <AlertsLog alerts={alertsLog} />
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* AI Insights */}
+            {/* AI Insights + Threshold Alerts */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              {/* Threshold Alert (instant, rule-based) */}
               <Card className="lg:col-start-3">
-                <CardHeader><CardTitle>AI Insights</CardTitle></CardHeader>
+                <CardHeader>
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4" />
+                    Threshold Alerts
+                  </CardTitle>
+                </CardHeader>
                 <CardContent>
-                  {aiPrediction ? (
+                  {thresholdAlert ? (
                     <div className="space-y-2 text-sm">
-                      <div className="font-semibold">Anomaly Alert</div>
-                      <div className="text-gray-700">{aiPrediction.source}</div>
-                      <div className="text-xs text-gray-500">Confidence: {aiPrediction.confidence}%</div>
+                      <div className="font-semibold text-red-700">⚠ Anomaly Detected</div>
+                      <div className="text-gray-700">{thresholdAlert.source}</div>
+                      <div className="text-xs text-gray-500">Rule confidence: {thresholdAlert.confidence}%</div>
                     </div>
                   ) : (
-                    <div className="text-sm text-gray-600">No anomalies detected.</div>
+                    <div className="text-sm text-green-700 flex items-center gap-1">
+                      <ShieldCheck className="h-4 w-4" />
+                      All parameters within safe range.
+                    </div>
                   )}
                 </CardContent>
               </Card>
+
+              {/* AI Analysis Summary (Gemini-powered) */}
+              {aiAnalysis && (
+                <Card className="lg:col-span-2">
+                  <CardHeader>
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-purple-600" />
+                      AI Analysis
+                      <Badge variant={getRiskBadgeVariant(aiAnalysis.overallRisk)} className="ml-auto">
+                        {aiAnalysis.overallRisk?.toUpperCase()}
+                      </Badge>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-sm text-gray-700">{aiAnalysis.summary}</p>
+                    <p className="text-xs text-gray-400 mt-2">
+                      Analyzed at {new Date(aiAnalysis._meta?.timestamp).toLocaleTimeString()} · {aiAnalysis._meta?.model}
+                    </p>
+                  </CardContent>
+                </Card>
+              )}
             </div>
           </TabsContent>
 
@@ -489,7 +556,7 @@ function App() {
                     Safe limit: &lt; 5 NTU
                   </p>
                   <Progress
-                    value={Number.isFinite(Number(waterQuality.turbidity)) ? (Number(waterQuality.turbidity) / 10) * 100 : 0}
+                    value={Number.isFinite(Number(waterQuality.turbidity)) ? (Number(waterQuality.turbidity) / 50) * 100 : 0}
                     className="mt-2"
                   />
                 </CardContent>
@@ -563,13 +630,6 @@ function App() {
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-wrap gap-4">
-                <Button 
-                  variant={pumpStatus ? "destructive" : "default"}
-                  onClick={() => setPumpStatus(!pumpStatus)}
-                >
-                  <Power className="h-4 w-4 mr-2" />
-                  {pumpStatus ? 'Stop Pump' : 'Start Pump'}
-                </Button>
                 <Button variant="outline">
                   <BarChart3 className="h-4 w-4 mr-2" />
                   View Reports
@@ -587,7 +647,7 @@ function App() {
           </TabsContent>
 
           {/* Live Monitoring Tab */}
-          <TabsContent value="monitoring" className="space-y-6">
+          {/* <TabsContent value="monitoring" className="space-y-6">
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <Card>
                 <CardHeader>
@@ -631,12 +691,6 @@ function App() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <span className="font-medium">Water Pump</span>
-                    <Badge variant={pumpStatus ? "default" : "destructive"}>
-                      {pumpStatus ? "RUNNING" : "STOPPED"}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center justify-between">
                     <span className="font-medium">Auto-Protection</span>
                     <Badge variant="default">ENABLED</Badge>
                   </div>
@@ -667,10 +721,11 @@ function App() {
                 </div>
               </CardContent>
             </Card>
-          </TabsContent>
+          </TabsContent> */}
 
           {/* AI Insights Tab */}
           <TabsContent value="ai-insights" className="space-y-6">
+            {/* Action Bar */}
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center space-x-2">
@@ -678,105 +733,309 @@ function App() {
                   <span>AI-Powered Water Analysis</span>
                 </CardTitle>
                 <CardDescription>
-                  Advanced machine learning insights for contamination detection and prevention
+                  Powered by Ollama (local AI) — analyzes current readings with historical trend context
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {aiPrediction ? (
-                  <div className="space-y-4">
-                    <Alert variant="destructive">
-                      <AlertTriangle className="h-4 w-4" />
-                      <AlertTitle>Contamination Detected</AlertTitle>
-                      <AlertDescription>
-                        Our AI model has identified potential water contamination.
-                      </AlertDescription>
-                    </Alert>
-                    
-                    <div className="bg-red-50 p-4 rounded-lg border border-red-200">
-                      <h4 className="font-semibold text-red-800 mb-2">Predicted Contamination Source</h4>
-                      <p className="text-red-700 mb-2">{aiPrediction.source}</p>
-                      <p className="text-sm text-red-600">Confidence: {aiPrediction.confidence}%</p>
-                    </div>
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
+                  <Button
+                    size="lg"
+                    onClick={handleGetAIAnalysis}
+                    disabled={isAnalyzing || !isReadingReady}
+                    className="bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 text-white shadow-lg"
+                  >
+                    {isAnalyzing ? (
+                      <>
+                        <Loader2 className="h-5 w-5 mr-2 animate-spin" />
+                        Analyzing...
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="h-5 w-5 mr-2" />
+                        Get AI Analysis
+                      </>
+                    )}
+                  </Button>
+                  <div className="text-sm text-gray-500">
+                    {!isReadingReady && <span className="text-yellow-600">Waiting for sensor data...</span>}
+                    {isReadingReady && !aiAnalysis && <span>Click to analyze current water quality with AI</span>}
+                    {aiAnalysis && (
+                      <span>
+                        Last analysis: {new Date(aiAnalysis._meta?.timestamp).toLocaleTimeString()}
+                        {' · '}{aiAnalysis._meta?.model}
+                        {aiAnalysis._meta?.totalDuration && ` · ${aiAnalysis._meta.totalDuration}`}
+                      </span>
+                    )}
+                  </div>
+                </div>
 
-                    <div className="bg-yellow-50 p-4 rounded-lg border border-yellow-200">
-                      <h4 className="font-semibold text-yellow-800 mb-2">AI Recommendations</h4>
-                      <ul className="space-y-1">
-                        {aiPrediction.suggestions.map((suggestion, index) => (
-                          <li key={index} className="text-yellow-700 flex items-start space-x-2">
-                            <span className="text-yellow-600 mt-1">•</span>
-                            <span>{suggestion}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-center py-8">
-                    <CheckCircle className="h-12 w-12 text-green-600 mx-auto mb-4" />
-                    <h3 className="text-lg font-semibold text-green-800 mb-2">Water Quality Normal</h3>
-                    <p className="text-green-600">
-                      AI analysis shows no contamination detected. Your water is safe for consumption.
-                    </p>
-                  </div>
+                {analysisError && (
+                  <Alert variant="destructive" className="mt-4">
+                    <AlertTriangle className="h-4 w-4" />
+                    <AlertTitle>Analysis Failed</AlertTitle>
+                    <AlertDescription>{analysisError}</AlertDescription>
+                  </Alert>
                 )}
               </CardContent>
             </Card>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <Card>
-                <CardHeader>
-                  <CardTitle>AI Model Performance</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="flex justify-between items-center">
-                    <span>Accuracy Rate</span>
-                    <span className="font-bold">94.7%</span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span>False Positives</span>
-                    <span className="font-bold">2.1%</span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span>Response Time</span>
-                    <span className="font-bold">&lt; 2 seconds</span>
-                  </div>
-                  <div className="flex justify-between items-center">
-                    <span>Last Training</span>
-                    <span className="font-bold">2 days ago</span>
-                  </div>
-                </CardContent>
-              </Card>
+            {/* Threshold Alert (always-on, instant) */}
+            {thresholdAlert && (
+              <Alert variant="destructive">
+                <ShieldAlert className="h-4 w-4" />
+                <AlertTitle>Threshold Alert Active</AlertTitle>
+                <AlertDescription>
+                  {thresholdAlert.source} (Rule confidence: {thresholdAlert.confidence}%)
+                </AlertDescription>
+              </Alert>
+            )}
 
+            {/* AI Analysis Results */}
+            {aiAnalysis && (
+              <>
+                {/* Overall Risk + Summary */}
+                <Card className={`border-2 ${getRiskColor(aiAnalysis.overallRisk)}`}>
+                  <CardHeader>
+                    <div className="flex items-center justify-between">
+                      <CardTitle className="flex items-center gap-2">
+                        {aiAnalysis.safeToConsume ? (
+                          <ShieldCheck className="h-6 w-6 text-green-600" />
+                        ) : (
+                          <ShieldAlert className="h-6 w-6 text-red-600" />
+                        )}
+                        AI Risk Assessment
+                      </CardTitle>
+                      <div className="flex items-center gap-2">
+                        <Badge variant={getRiskBadgeVariant(aiAnalysis.overallRisk)} className="text-sm px-3 py-1">
+                          {aiAnalysis.overallRisk?.toUpperCase()} RISK
+                        </Badge>
+                        <Badge variant="outline">{aiAnalysis.confidence}% confidence</Badge>
+                      </div>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <p className="text-base">{aiAnalysis.summary}</p>
+
+                    {!aiAnalysis.safeToConsume && (
+                      <Alert variant="destructive">
+                        <AlertTriangle className="h-4 w-4" />
+                        <AlertTitle>DO NOT CONSUME</AlertTitle>
+                        <AlertDescription>AI analysis indicates this water is not safe for consumption.</AlertDescription>
+                      </Alert>
+                    )}
+
+                    {aiAnalysis.safeToConsume && (
+                      <div className="flex items-center gap-2 text-green-700 font-medium">
+                        <CheckCircle className="h-5 w-5" />
+                        Safe for consumption
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* Sensor Snapshot — values at time of analysis */}
+                <Card>
+                  <CardHeader className="pb-2">
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Activity className="h-4 w-4" />
+                      Sensor Readings at Time of Analysis
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                      {[
+                        { label: 'pH', value: aiAnalysis._meta?.sensorSnapshot?.ph, unit: '', safe: '6.5–8.5' },
+                        { label: 'Turbidity', value: aiAnalysis._meta?.sensorSnapshot?.turbidity, unit: ' NTU', safe: '< 5' },
+                        { label: 'TDS', value: aiAnalysis._meta?.sensorSnapshot?.tds, unit: ' ppm', safe: '< 500' },
+                        { label: 'Temperature', value: aiAnalysis._meta?.sensorSnapshot?.temperature, unit: '°C', safe: '15–35' },
+                      ].map(metric => (
+                        <div key={metric.label} className="bg-gray-50 rounded-lg p-3 text-center">
+                          <p className="text-xs text-gray-500 mb-1">{metric.label}</p>
+                          <p className="text-xl font-bold text-gray-900">
+                            {metric.value != null ? `${Number(metric.value).toFixed(1)}${metric.unit}` : '--'}
+                          </p>
+                          <p className="text-xs text-gray-400">Safe: {metric.safe}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </CardContent>
+                </Card>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {/* Trend Analysis */}
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <TrendingUp className="h-5 w-5" />
+                        Trend Analysis
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <p className="text-sm text-gray-700">{aiAnalysis.trendAnalysis}</p>
+                    </CardContent>
+                  </Card>
+
+                  {/* Parameter Insights — only render the 4 valid params */}
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="flex items-center gap-2 text-base">
+                        <Activity className="h-5 w-5" />
+                        Parameter Insights
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      {['ph', 'turbidity', 'tds', 'temperature'].map(param => {
+                        const insight = aiAnalysis.parameterInsights?.[param]
+                        if (!insight) return null
+                        return (
+                          <div key={param} className="flex items-start gap-2">
+                            {getParamStatusIcon(insight.status)}
+                            <div>
+                              <span className="font-medium text-sm capitalize">{param === 'ph' ? 'pH' : param === 'tds' ? 'TDS' : param}</span>
+                              <p className="text-xs text-gray-600">{insight.detail}</p>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </CardContent>
+                  </Card>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  {/* Contamination Sources (from AI) */}
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">Identified Contamination Sources</CardTitle>
+                    </CardHeader>
+                    <CardContent className="space-y-3">
+                      {aiAnalysis.contaminationSources?.length > 0 ? (
+                        aiAnalysis.contaminationSources.map((src, i) => (
+                          <div key={i} className="border rounded-lg p-3">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="font-medium text-sm">{src.source}</span>
+                              <Badge variant={src.likelihood === 'high' ? 'destructive' : src.likelihood === 'medium' ? 'outline' : 'default'}>
+                                {src.likelihood}
+                              </Badge>
+                            </div>
+                            <p className="text-xs text-gray-600">{src.reasoning}</p>
+                          </div>
+                        ))
+                      ) : (
+                        <p className="text-sm text-gray-500">No contamination sources identified.</p>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  {/* Recommendations */}
+                  <Card>
+                    <CardHeader>
+                      <CardTitle className="text-base">AI Recommendations</CardTitle>
+                    </CardHeader>
+                    <CardContent>
+                      <ul className="space-y-2">
+                        {aiAnalysis.recommendations?.map((rec, i) => (
+                          <li key={i} className="flex items-start gap-2 text-sm">
+                            <span className="text-blue-600 mt-0.5 font-bold">{i + 1}.</span>
+                            <span className="text-gray-700">{rec}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </CardContent>
+                  </Card>
+                </div>
+
+                {/* Analysis Metadata */}
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Info className="h-4 w-4" />
+                      Analysis Metadata
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4 text-sm">
+                      <div>
+                        <span className="text-gray-500">Model</span>
+                        <p className="font-medium">{aiAnalysis._meta?.model}</p>
+                      </div>
+                      <div>
+                        <span className="text-gray-500">Analyzed At</span>
+                        <p className="font-medium">{new Date(aiAnalysis._meta?.timestamp).toLocaleTimeString()}</p>
+                      </div>
+                      <div>
+                        <span className="text-gray-500">Readings Analyzed</span>
+                        <p className="font-medium">{aiAnalysis._meta?.readingsAnalyzed} data points</p>
+                      </div>
+                      <div>
+                        <span className="text-gray-500">Inference Time</span>
+                        <p className="font-medium">{aiAnalysis._meta?.totalDuration ?? 'N/A'}</p>
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              </>
+            )}
+
+            {/* Empty State — no analysis yet */}
+            {!aiAnalysis && !isAnalyzing && (
+              <Card>
+                <CardContent className="text-center py-12">
+                  <Brain className="h-16 w-16 text-purple-300 mx-auto mb-4" />
+                  <h3 className="text-lg font-semibold text-gray-700 mb-2">No Analysis Yet</h3>
+                  <p className="text-gray-500 max-w-md mx-auto">
+                    Click "Get AI Analysis" above to run an AI-powered analysis of your current
+                    water quality data with historical trend context.
+                  </p>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Loading skeleton */}
+            {isAnalyzing && (
+              <Card>
+                <CardContent className="text-center py-12">
+                  <Loader2 className="h-12 w-12 text-purple-500 mx-auto mb-4 animate-spin" />
+                  <h3 className="text-lg font-semibold text-gray-700 mb-2">Analyzing Water Quality...</h3>
+                  <p className="text-gray-500">
+                    Ollama ({import.meta.env.VITE_OLLAMA_MODEL || 'llama3:8b'}) is evaluating {history.length} data points with trend analysis
+                  </p>
+                </CardContent>
+              </Card>
+            )}
+
+            {/* Analysis History */}
+            {analysisHistory.length > 1 && (
               <Card>
                 <CardHeader>
-                  <CardTitle>Contamination Sources Database</CardTitle>
+                  <CardTitle className="text-base flex items-center gap-2">
+                    <Clock className="h-4 w-4" />
+                    Analysis History
+                  </CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-2">
-                  <div className="text-sm space-y-1">
-                    <div className="flex justify-between">
-                      <span>Industrial Discharge</span>
-                      <span className="text-red-600">High Risk</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Sewage Contamination</span>
-                      <span className="text-red-600">High Risk</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Agricultural Runoff</span>
-                      <span className="text-yellow-600">Medium Risk</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Pipe Corrosion</span>
-                      <span className="text-yellow-600">Medium Risk</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>Natural Minerals</span>
-                      <span className="text-green-600">Low Risk</span>
-                    </div>
+                <CardContent>
+                  <div className="space-y-2">
+                    {analysisHistory.map((entry, i) => (
+                      <div
+                        key={entry._meta?.timestamp || i}
+                        className={`flex items-center justify-between p-2 rounded text-sm ${
+                          i === 0 ? 'bg-purple-50 border border-purple-200' : 'bg-gray-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <Badge variant={getRiskBadgeVariant(entry.overallRisk)} className="text-xs">
+                            {entry.overallRisk}
+                          </Badge>
+                          <span className="text-gray-700 truncate max-w-xs">{entry.summary}</span>
+                        </div>
+                        <span className="text-xs text-gray-500 whitespace-nowrap ml-2">
+                          {new Date(entry._meta?.timestamp).toLocaleTimeString()}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 </CardContent>
               </Card>
-            </div>
+            )}
           </TabsContent>
 
           {/* Alerts Tab */}
@@ -847,7 +1106,7 @@ function App() {
           </TabsContent>
 
           {/* Hardware Tab */}
-          <TabsContent value="hardware" className="space-y-6">
+          {/* <TabsContent value="hardware" className="space-y-6">
             <Card>
               <CardHeader>
                 <CardTitle>Hardware Components</CardTitle>
@@ -976,7 +1235,7 @@ function App() {
                 </div>
               </CardContent>
             </Card>
-          </TabsContent>
+          </TabsContent> */}
         </Tabs>
       </main>
 

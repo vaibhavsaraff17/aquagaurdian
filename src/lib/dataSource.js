@@ -68,7 +68,7 @@ function normalizeReading(payload) {
   const reading = {
     ts: data.ts ?? data.timestamp ?? data.time ?? Date.now(),
     ph: toNumber(data.ph),
-    turbidity: toNumber(data.turbidity),
+    turbidity: toNumber(data.turbidity) != null ? toNumber(data.turbidity) / 100 : null,
     tds: toNumber(data.tds),
     temperature: toNumber(data.temperature),
   }

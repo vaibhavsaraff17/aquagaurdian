@@ -1,89 +1,201 @@
 import React from 'react'
-import { Button } from '@/components/ui/button.jsx'
 import {
 	LineChart,
 	Line,
 	XAxis,
 	YAxis,
 	CartesianGrid,
+	ResponsiveContainer,
 	Tooltip,
-	Legend,
+	Area,
+	AreaChart,
 } from 'recharts'
 
 import {
 	ChartContainer,
 	ChartTooltip,
 	ChartTooltipContent,
-	ChartLegend,
-	ChartLegendContent,
 } from '@/components/ui/chart.jsx'
 
 /**
- * HistoricalChart renders multi-series line chart for water metrics.
- * Props: data: Array<{ time: string, ph: number, turbidity: number, tds: number, temperature: number }>
+ * Individual metric chart configurations
  */
-export default function HistoricalChart({ data = [] }) {
-	// time ranges in minutes; 'ALL' shows everything
-	const RANGES = [
-		{ key: '1m', label: '1m', minutes: 1 },
-		{ key: '6m', label: '6m', minutes: 6 },
-		{ key: '15m', label: '15m', minutes: 15 },
-		{ key: 'VTD', label: 'VTD', minutes: 60 * 24 }, // Visited/Today
-		{ key: 'ALL', label: 'All', minutes: null },
-	]
+const METRIC_CONFIGS = {
+	ph: {
+		label: 'pH Level',
+		dataKey: 'ph',
+		unit: '',
+		color: '#3b82f6',
+		gradientFrom: '#3b82f6',
+		gradientTo: '#3b82f620',
+		domain: [0, 14],
+		ticks: [0, 3.5, 7, 10.5, 14],
+		safeMin: 6.5,
+		safeMax: 8.5,
+		safeLabel: 'Safe: 6.5 – 8.5',
+	},
+	turbidity: {
+		label: 'Turbidity',
+		dataKey: 'turbidity',
+		unit: ' NTU',
+		color: '#06b6d4',
+		gradientFrom: '#06b6d4',
+		gradientTo: '#06b6d420',
+		domain: [0, 50],
+		ticks: [0, 10, 20, 30, 40, 50],
+		safeMin: 0,
+		safeMax: 5,
+		safeLabel: 'Safe: < 5 NTU',
+	},
+	tds: {
+		label: 'TDS',
+		dataKey: 'tds',
+		unit: ' ppm',
+		color: '#f59e0b',
+		gradientFrom: '#f59e0b',
+		gradientTo: '#f59e0b20',
+		domain: [0, 1000],
+		ticks: [0, 250, 500, 750, 1000],
+		safeMin: 0,
+		safeMax: 500,
+		safeLabel: 'Safe: < 500 ppm',
+	},
+	temperature: {
+		label: 'Temperature',
+		dataKey: 'temperature',
+		unit: '°C',
+		color: '#ef4444',
+		gradientFrom: '#ef4444',
+		gradientTo: '#ef444420',
+		domain: [0, 60],
+		ticks: [0, 15, 30, 45, 60],
+		safeMin: 15,
+		safeMax: 35,
+		safeLabel: 'Safe: 15 – 35°C',
+	},
+}
 
-	const [range, setRange] = React.useState('6m')
+/**
+ * A single metric mini-chart with gradient area fill
+ */
+function MetricChart({ data, metricKey }) {
+	const cfg = METRIC_CONFIGS[metricKey]
+	if (!cfg) return null
 
-	const filtered = React.useMemo(() => {
-		if (!Array.isArray(data) || data.length === 0) return []
-		const selected = RANGES.find(r => r.key === range)
-		if (!selected || !selected.minutes) return data
-		const cutoff = Date.now() - selected.minutes * 60 * 1000
-		// Prefer 'ts' if present, fallback to latest N points as approximation
-		const byTs = data[0] && typeof data[0].ts === 'number'
-		const approxCount = Math.ceil((selected.minutes * 60) / 3) // ~3s sampling
-		const out = byTs ? data.filter(d => d.ts >= cutoff) : data.slice(-approxCount)
-		return out.length ? out : data.slice(-Math.min(5, data.length))
-	}, [data, range])
+	const id = `gradient-${metricKey}`
+	const config = { [metricKey]: { label: cfg.label, color: cfg.color } }
 
-		const config = {
-			ph: { label: 'pH', color: '#3b82f6' },
-			turbidity: { label: 'Turbidity', color: '#06b6d4' },
-			tds: { label: 'TDS', color: '#f59e0b' },
-			temperature: { label: 'Temperature', color: '#ef4444' },
-		}
+	// Get latest value for the header
+	const latest = data.length > 0 ? data[data.length - 1]?.[metricKey] : null
+	const latestDisplay =
+		latest != null && Number.isFinite(Number(latest))
+			? `${Number(latest).toFixed(metricKey === 'tds' ? 0 : 1)}${cfg.unit}`
+			: '--'
 
 	return (
-		<div className="w-full">
-			{/* Range controls */}
-			<div className="flex items-center justify-end pb-2">
-				<div className="bg-muted text-muted-foreground rounded-lg p-[3px] flex gap-1 overflow-x-auto no-scrollbar">
-					{RANGES.map(r => (
-						<Button
-							key={r.key}
-							variant={range === r.key ? 'default' : 'outline'}
-							size="sm"
-							className={`h-7 px-2.5 py-0.5 ${range === r.key ? '' : 'bg-background'}`}
-							onClick={() => setRange(r.key)}
-						>
-							{r.label}
-						</Button>
-					))}
+		<div className="rounded-xl border bg-white shadow-sm overflow-hidden">
+			{/* Header */}
+			<div className="flex items-center justify-between px-4 pt-4 pb-1">
+				<div>
+					<div className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+						{cfg.label}
+					</div>
+					<div className="text-xl font-bold text-gray-900 mt-0.5">
+						{latestDisplay}
+					</div>
+				</div>
+				<div
+					className="text-[10px] font-medium px-2 py-0.5 rounded-full"
+					style={{
+						background: `${cfg.color}15`,
+						color: cfg.color,
+					}}
+				>
+					{cfg.safeLabel}
 				</div>
 			</div>
-			<ChartContainer className="w-full h-64 sm:h-72" config={config}>
-				<LineChart data={filtered} margin={{ left: 8, right: 8, top: 8, bottom: 8 }}>
-				<CartesianGrid strokeDasharray="3 3" />
-					<XAxis dataKey="time" tickMargin={8} />
-				<YAxis tickMargin={8} />
-				<ChartTooltip content={<ChartTooltipContent />} />
-				<ChartLegend content={<ChartLegendContent />} />
-				<Line type="monotone" dataKey="ph" stroke="var(--color-ph)" dot={false} strokeWidth={2} />
-				<Line type="monotone" dataKey="turbidity" stroke="var(--color-turbidity)" dot={false} strokeWidth={2} />
-				<Line type="monotone" dataKey="tds" stroke="var(--color-tds)" dot={false} strokeWidth={2} />
-				<Line type="monotone" dataKey="temperature" stroke="var(--color-temperature)" dot={false} strokeWidth={2} />
-				</LineChart>
+
+			{/* Chart */}
+			<ChartContainer className="w-full h-36" config={config}>
+				<AreaChart
+					data={data}
+					margin={{ left: 0, right: 0, top: 4, bottom: 0 }}
+				>
+					<defs>
+						<linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+							<stop offset="0%" stopColor={cfg.gradientFrom} stopOpacity={0.35} />
+							<stop offset="95%" stopColor={cfg.gradientTo} stopOpacity={0.05} />
+						</linearGradient>
+					</defs>
+					<CartesianGrid
+						strokeDasharray="3 3"
+						stroke="#f1f5f9"
+						vertical={false}
+					/>
+					<XAxis
+						dataKey="time"
+						tickMargin={4}
+						tick={{ fontSize: 10, fill: '#94a3b8' }}
+						axisLine={false}
+						tickLine={false}
+						interval="preserveStartEnd"
+						minTickGap={40}
+					/>
+					<YAxis
+						domain={cfg.domain}
+						ticks={cfg.ticks}
+						tickMargin={4}
+						tick={{ fontSize: 10, fill: '#94a3b8' }}
+						axisLine={false}
+						tickLine={false}
+						width={36}
+					/>
+					<ChartTooltip
+						content={
+							<ChartTooltipContent
+								formatter={(value) =>
+									`${Number(value).toFixed(metricKey === 'tds' ? 0 : 1)}${cfg.unit}`
+								}
+							/>
+						}
+					/>
+					<Area
+						type="monotone"
+						dataKey={metricKey}
+						stroke={cfg.color}
+						strokeWidth={2}
+						fill={`url(#${id})`}
+						dot={false}
+						activeDot={{ r: 3, strokeWidth: 2, fill: '#fff' }}
+					/>
+				</AreaChart>
 			</ChartContainer>
+		</div>
+	)
+}
+
+/**
+ * HistoricalChart — renders a 2×2 grid of individual metric area charts.
+ * Expects pre-filtered data from the parent.
+ *
+ * Props:
+ *   data: Array<{ time: string, ph, turbidity, tds, temperature }>
+ */
+export default function HistoricalChart({ data = [] }) {
+	if (!data.length) {
+		return (
+			<div className="text-sm text-center text-gray-500 py-10">
+				Collecting data…
+			</div>
+		)
+	}
+
+	return (
+		<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+			<MetricChart data={data} metricKey="ph" />
+			<MetricChart data={data} metricKey="turbidity" />
+			<MetricChart data={data} metricKey="tds" />
+			<MetricChart data={data} metricKey="temperature" />
 		</div>
 	)
 }
